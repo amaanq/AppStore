@@ -41,6 +41,8 @@ fun startPackageInstallFromUi(pkg: RPackage, isUpdate: Boolean, fragment: Fragme
         ErrorDialog.show(fragment, ibe.details)
     } catch (dre: DependencyResolutionException) {
         ErrorDialog.show(fragment, dre.details)
+    } catch (sme: SignerMismatchException) {
+        ErrorDialog.show(fragment, sme.details)
     }
 }
 
@@ -56,7 +58,11 @@ fun startPackageInstall(pkg: RPackage, params: InstallParams,
     }
 
     packagesToInstall.forEach {
-        if (PackageStates.getPackageState(it.packageName).isInstalling()) {
+        val state = PackageStates.getPackageState(it.packageName)
+        if (!state.hasCompatibleSigner()) {
+            throw signerMismatchException(it)
+        }
+        if (state.isInstalling()) {
             throw InstallerBusyException(InstallerBusyError(it.packageName, pkg.packageName))
         }
     }
@@ -105,6 +111,12 @@ fun startPackageInstall(pkg: RPackage, params: InstallParams,
 private fun startInstallTaskInner(pkgs: List<RPackage>, params: InstallParams,
         callbackBeforeCommit: (suspend () -> Unit)? = null): Deferred<Deferred<PackageInstallerError?>> {
     checkMainThread()
+
+    pkgs.forEach {
+        if (!PackageStates.getPackageState(it.packageName).hasCompatibleSigner()) {
+            throw signerMismatchException(it)
+        }
+    }
 
     val resConfig = appResources.configuration
 
@@ -181,7 +193,11 @@ private fun handleInstallTaskError(tasks: List<InstallTask>, throwable: Throwabl
         throwable
     } ?: return
 
-    val template = DownloadError(tasks.map { it.rPackage.label }, error)
+    val template = if (error is SignerMismatchException) {
+        error.details
+    } else {
+        DownloadError(tasks.map { it.rPackage.label }, error)
+    }
     val pendingAction = ErrorDialog.createPendingDialog(template)
 
     ActivityUtils.addPendingAction(pendingAction) {

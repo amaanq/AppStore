@@ -73,11 +73,12 @@ class RpcProvider : ContentProvider() {
             return false
         }
 
-        val repoUpdateError = PackageStates.requestRepoUpdate()
+        val repoUpdateErrors = PackageStates.requestRepoUpdate()
         val pkg = pkgState.rPackage
 
+        val repoUpdateError = repoUpdateErrors.find { it.repoId == pkg.common.repo.config.id }
         if (repoUpdateError != null) {
-            Log.d(TAG, "unable to update repo", repoUpdateError.throwable)
+            Log.d(TAG, "unable to update ${repoUpdateError.repoId}", repoUpdateError.throwable)
             return false;
         }
 

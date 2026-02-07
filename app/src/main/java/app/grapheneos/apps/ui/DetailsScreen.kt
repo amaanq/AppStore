@@ -197,6 +197,7 @@ class DetailsScreen : ViewBindingFragment<DetailsScreenBinding>(), MenuProvider 
                 secondary.isGone = true
 
             PackageState.Status.OUT_OF_DATE,
+            PackageState.Status.SIGNER_MISMATCH,
             PackageState.Status.UP_TO_DATE -> {
                 setAction(secondary, R.string.settings) {
                     startActivity(appDetailsIntent(pkgName))
@@ -231,6 +232,7 @@ class DetailsScreen : ViewBindingFragment<DetailsScreenBinding>(), MenuProvider 
                 secondary.isEnabled = task != null && !task.jobReferenceForMainThread.isCancelled
                 primary.isGone = true
             }
+            PackageState.Status.SIGNER_MISMATCH,
             PackageState.Status.UP_TO_DATE -> {
                 val intent = pkgManager.getLaunchIntentForPackage(pkgName)
                 if (intent != null && pkgName != selfPkgName) {

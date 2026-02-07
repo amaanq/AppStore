@@ -89,6 +89,7 @@ class InstallTask(
     }
 
     suspend fun run(): Deferred<PackageInstallerError?> {
+        throwIfInstalledSignerMismatches()
         throwIfAppInstallationNotAllowed()
 
         job = coroutineContext.job
@@ -101,6 +102,7 @@ class InstallTask(
 
                 callbackBeforeCommit?.invoke()
                 cancelIfPackageVanished()
+                throwIfInstalledSignerMismatches()
 
                 throwIfAppInstallationNotAllowed()
                 job.ensureActive()
@@ -181,6 +183,14 @@ class InstallTask(
                 // installing this package again, without any confirmation by the user
                 throw CancellationException()
             }
+        }
+    }
+
+    private fun throwIfInstalledSignerMismatches() {
+        val pkgInfo = pkgManager.getPackageInfoOrNull(rPackage.packageName,
+            PackageManager.GET_SIGNING_CERTIFICATES.toLong()) ?: return
+        if (!pkgInfo.hasCompatibleSigner(rPackage.common.validCertDigests)) {
+            throw signerMismatchException(rPackage)
         }
     }
 
@@ -331,7 +341,7 @@ class InstallTask(
             val downloadProgress = AtomicLong()
 
             httpDownloadSemaphore.withPermit {
-                val url = "$REPO_BASE_URL/packages/${rPackage.manifestPackageName}/${rPackage.versionCode}/$downloadName"
+                val url = "${rPackage.common.repo.config.baseUrl}/packages/${rPackage.manifestPackageName}/${rPackage.versionCode}/$downloadName"
 
                 openConnection(params.network, url) {
                     if (disableCompression) {
@@ -493,6 +503,7 @@ class InstallTask(
         val packageCacheDir = File(cacheDir, "packages")
 
         suspend fun multiInstall(tasks: List<InstallTask>): Deferred<PackageInstallerError?> {
+            tasks.forEach { it.throwIfInstalledSignerMismatches() }
             throwIfAppInstallationNotAllowed()
 
             val multiInstallAvailable = Build.VERSION.SDK_INT >= 33
@@ -526,6 +537,7 @@ class InstallTask(
 
                     tasks.forEach { it.callbackBeforeCommit?.invoke() }
                     tasks.forEach { it.cancelIfPackageVanished() }
+                    tasks.forEach { it.throwIfInstalledSignerMismatches() }
 
                     job.ensureActive()
                     throwIfAppInstallationNotAllowed()

@@ -12,6 +12,7 @@ import kotlinx.parcelize.Parcelize
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.GeneralSecurityException
 
 abstract class ErrorTemplate : Parcelable {
     open fun titleResource() = 0
@@ -104,7 +105,11 @@ private fun networkErrorResStringOrZero(e: Throwable) = when (e) {
 }
 
 @Parcelize
-class RepoUpdateError(val throwable: Throwable, val wasUpdateManuallyRequested: Boolean) : ErrorTemplate() {
+class RepoUpdateError(
+    val repoId: String,
+    val throwable: Throwable,
+    val wasUpdateManuallyRequested: Boolean,
+) : ErrorTemplate() {
     override fun titleResource() = if (wasUpdateManuallyRequested)
         R.string.unable_to_fetch_app_list else R.string.app_update_check_failed
 
@@ -117,8 +122,10 @@ class RepoUpdateError(val throwable: Throwable, val wasUpdateManuallyRequested: 
     }
 
     override fun message(ctx: Context) = StringBuilder().run {
+        append(repoId)
         val resource = networkErrorResStringOrZero(throwable)
         if (resource != 0) {
+            append("\n\n")
             appendRes(ctx, resource)
             append('.')
         }
@@ -127,6 +134,25 @@ class RepoUpdateError(val throwable: Throwable, val wasUpdateManuallyRequested: 
         toString()
     }
 }
+
+@Parcelize
+class SignerMismatchError(
+    val packageLabel: String,
+    val sourceNameResource: Int,
+) : ErrorTemplate() {
+    override fun titleResource() = R.string.installation_failed
+
+    override fun message(ctx: Context): CharSequence {
+        return ctx.getString(R.string.signer_mismatch_error, packageLabel,
+            ctx.getString(sourceNameResource))
+    }
+}
+
+class SignerMismatchException(val details: SignerMismatchError) : GeneralSecurityException()
+
+fun signerMismatchException(pkg: RPackage) = SignerMismatchException(
+    SignerMismatchError(pkg.label, pkg.source.uiName)
+)
 
 // All errors that happen before the installer session is committed are considered to be download
 // errors, "download" means "download into PackageInstaller session", not just "download from the

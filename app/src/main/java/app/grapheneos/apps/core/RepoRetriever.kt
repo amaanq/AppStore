@@ -1,6 +1,6 @@
 package app.grapheneos.apps.core;
 
-import app.grapheneos.apps.BuildConfig
+import android.util.Log
 import app.grapheneos.apps.util.AtomicFile2
 import app.grapheneos.apps.util.openConnection
 import app.grapheneos.apps.util.readByteArray
@@ -23,13 +23,10 @@ private const val METADATA_VERSION = 1
 private const val CACHE_FILE_VERSION = 1
 
 private const val MIN_TIMESTAMP = 1_714_000_000L
-private const val PUBLIC_KEY = BuildConfig.REPO_PUBLIC_KEY
-private const val KEY_VERSION = BuildConfig.REPO_KEY_VERSION
-
-private val cacheFile = AtomicFile2("repo")
 
 fun fetchRepo(currentRepo: Repo): Repo {
-    val url = "$REPO_BASE_URL/metadata.$METADATA_VERSION.$KEY_VERSION.sjson"
+    val config = currentRepo.config
+    val url = "${config.baseUrl}/metadata.$METADATA_VERSION.${config.keyVersion}.sjson"
 
     return if (!currentRepo.isDummy) {
         openConnection(null, url) {
@@ -37,7 +34,7 @@ fun fetchRepo(currentRepo: Repo): Repo {
         }.use { conn ->
             when (conn.v.responseCode) {
                 HTTP_OK -> {
-                    fetchInner(conn.v,
+                    fetchInner(config, conn.v,
                         // in case MIN_TIMESTAMP was updated
                         maxOf(currentRepo.timestamp, MIN_TIMESTAMP))
                 }
@@ -53,12 +50,12 @@ fun fetchRepo(currentRepo: Repo): Repo {
                 throwResponseCodeException(conn.v)
             }
 
-            fetchInner(conn.v, MIN_TIMESTAMP)
+            fetchInner(config, conn.v, MIN_TIMESTAMP)
         }
     }
 }
 
-private fun fetchInner(conn: HttpURLConnection, minTimestamp: Long): Repo {
+private fun fetchInner(config: RepoConfig, conn: HttpURLConnection, minTimestamp: Long): Repo {
     val eTag = conn.getHeaderField("ETag") ?: ""
 
     val unverifiedBytes = conn.inputStream.use {
@@ -76,11 +73,11 @@ private fun fetchInner(conn: HttpURLConnection, minTimestamp: Long): Repo {
         unverifiedBytes.copyOfRange(unverifiedBytes.size - 101, unverifiedBytes.size - 1)
             .toString(UTF_8)
 
-    FileVerifier(PUBLIC_KEY).verifySignature(unverifiedJson, signature)
+    FileVerifier(config.publicKey).verifySignature(unverifiedJson, signature)
 
     val verifiedJson = unverifiedJson
 
-    val repo = Repo(JSONObject(verifiedJson.toString(UTF_8)), eTag)
+    val repo = Repo(config, JSONObject(verifiedJson.toString(UTF_8)), eTag)
 
     if (repo.timestamp < minTimestamp) {
         throw GeneralSecurityException("repo downgrade")
@@ -93,13 +90,24 @@ private fun fetchInner(conn: HttpURLConnection, minTimestamp: Long): Repo {
         it.writeByteArray(verifiedJson)
     }
 
-    cacheFile.write(baos.toByteArray())
+    cacheFile(config).write(baos.toByteArray())
 
     return repo
 }
 
-fun getCachedRepo(): Repo {
-    val bytes = cacheFile.read() ?: return createDummy()
+fun getCachedRepos(): MergedRepo {
+    return MergedRepo(repoConfigs.map { config ->
+        try {
+            getCachedRepo(config)
+        } catch (t: Throwable) {
+            Log.e("RepoRetriever", "unable to read ${config.id} cache", t)
+            createDummy(config)
+        }
+    })
+}
+
+private fun getCachedRepo(config: RepoConfig): Repo {
+    val bytes = cacheFile(config).read() ?: return createDummy(config)
 
     val dis = DataInputStream(ByteArrayInputStream(bytes))
     val fileVersion = dis.readInt()
@@ -110,14 +118,16 @@ fun getCachedRepo(): Repo {
     val json = dis.readByteArray().toString(UTF_8)
     check(dis.available() == 0)
 
-    return Repo(JSONObject(json), eTag)
+    return Repo(config, JSONObject(json), eTag)
 }
 
 // make a dummy repo to remove the need to check for null Repo everywhere
-private fun createDummy(): Repo {
+private fun createDummy(config: RepoConfig): Repo {
     val jo = JSONObject().apply {
         put("time", MIN_TIMESTAMP)
         put("packages", JSONObject())
     }
-    return Repo(jo, eTag = "", isDummy = true)
+    return Repo(config, jo, eTag = "", isDummy = true)
 }
+
+private fun cacheFile(config: RepoConfig) = AtomicFile2("repo-${config.id}")

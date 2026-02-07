@@ -36,7 +36,7 @@ android {
     }
 
     compileSdk = 36
-    buildToolsVersion = "36.1.0"
+    buildToolsVersion = "36.0.0"
 
     namespace = "app.grapheneos.apps"
 
@@ -47,14 +47,22 @@ android {
         versionCode = 34
         versionName = versionCode.toString()
 
-        buildConfigField(String::class.java.name, "REPO_BASE_URL",
-            "\"${System.getenv("REPO_BASE_URL") ?: "https://apps.grapheneos.org"}\"")
-
-        buildConfigField(String::class.java.name, "REPO_PUBLIC_KEY", "\"${
-            System.getenv("REPO_PUBLIC_KEY") ?: "RWQtZwEu1br1lMh911L3yPOs97cQb9LOks/ALBbqGl21ul695ocWR/ir"
+        buildConfigField(String::class.java.name, "GRAPHENEOS_REPO_BASE_URL", "\"${
+            System.getenv("GRAPHENEOS_REPO_BASE_URL") ?: "https://apps.grapheneos.org"
+        }\"")
+        buildConfigField(String::class.java.name, "GRAPHENEOS_REPO_PUBLIC_KEY", "\"${
+            System.getenv("GRAPHENEOS_REPO_PUBLIC_KEY")
+                ?: "RWQtZwEu1br1lMh911L3yPOs97cQb9LOks/ALBbqGl21ul695ocWR/ir"
+        }\"")
+        buildConfigField(String::class.java.name, "GRAPHENEOS_REPO_KEY_VERSION", "\"${
+            System.getenv("GRAPHENEOS_REPO_KEY_VERSION") ?: "0"
         }\"")
 
-        buildConfigField(String::class.java.name, "REPO_KEY_VERSION",
+        buildConfigField(String::class.java.name, "BENZENEOS_REPO_BASE_URL",
+            "\"${System.getenv("REPO_BASE_URL") ?: ""}\"")
+        buildConfigField(String::class.java.name, "BENZENEOS_REPO_PUBLIC_KEY",
+            "\"${System.getenv("REPO_PUBLIC_KEY") ?: ""}\"")
+        buildConfigField(String::class.java.name, "BENZENEOS_REPO_KEY_VERSION",
             "\"${System.getenv("REPO_KEY_VERSION") ?: "0"}\"")
     }
 
@@ -112,6 +120,8 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+
+    testImplementation("junit:junit:4.13.2")
 
     val glideVersion = "5.0.4"
     implementation("com.github.bumptech.glide:glide:$glideVersion")

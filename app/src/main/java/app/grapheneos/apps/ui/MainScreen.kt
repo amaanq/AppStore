@@ -64,8 +64,8 @@ open class MainScreen : PackageListFragment<MainScreenBinding>(), MenuProvider {
                         try {
                             suppressRepoUpdateResultCallback = true
                             withTimeout(500) {
-                                val error = job.await()
-                                onRepoUpdateResult(error)
+                                val errors = job.await()
+                                onRepoUpdateResult(errors)
                             }
                         } catch (e: TimeoutCancellationException) {
                             views.swipeRefreshContainer.isRefreshing = true
@@ -81,20 +81,18 @@ open class MainScreen : PackageListFragment<MainScreenBinding>(), MenuProvider {
     private var suppressRepoUpdateResultCallback = false
     private var shownRepoErrorUpdateDialog = false
 
-    override fun onRepoUpdateResult(error: RepoUpdateError?) {
+    override fun onRepoUpdateResult(errors: List<RepoUpdateError>) {
         if (suppressRepoUpdateResultCallback) {
             return
         }
         val views = views()
         val isDummyRepo = PackageStates.repo.isDummy
-        val showPlaceholder = isDummyRepo && error != null
+        val showPlaceholder = isDummyRepo && errors.isNotEmpty()
         views.placeholderText.isVisible = showPlaceholder
         views.appList.isInvisible = showPlaceholder
         views.swipeRefreshContainer.isRefreshing = false
 
-        if (error == null) {
-            return
-        }
+        val error = errors.firstOrNull() ?: return
 
         if ((isDummyRepo && !shownRepoErrorUpdateDialog) || error.isNotable()) {
             shownRepoErrorUpdateDialog = true

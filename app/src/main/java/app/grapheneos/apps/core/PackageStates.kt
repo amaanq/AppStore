@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.SystemClock
+import android.content.pm.PackageManager
 import android.util.ArrayMap
 import android.util.ArraySet
 import android.util.Log
@@ -37,15 +38,18 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import app.grapheneos.apps.core.MergedRepo
 import app.grapheneos.apps.core.PackageState
 import app.grapheneos.apps.core.RPackageContainer
 import app.grapheneos.apps.core.ReleaseChannel
 import app.grapheneos.apps.core.Repo
 import app.grapheneos.apps.core.RepoUpdateError
 import app.grapheneos.apps.core.fetchRepo
-import app.grapheneos.apps.core.getCachedRepo
+import app.grapheneos.apps.core.getCachedRepos
 import app.grapheneos.apps.core.prunePackageCache
+import app.grapheneos.apps.core.repoConfigs
 import app.grapheneos.apps.util.getParcelableOrThrow
 import app.grapheneos.apps.util.simpleName
 import kotlinx.coroutines.withContext
@@ -58,10 +62,10 @@ object PackageStates : LifecycleEventObserver {
 
     val map = HashMap<String, PackageState>()
 
-    var repo: Repo = getCachedRepo(); private set
-    var repoUpdateJob: Deferred<RepoUpdateError?>? = null; private set
+    var repo: MergedRepo = getCachedRepos(); private set
+    var repoUpdateJob: Deferred<List<RepoUpdateError>>? = null; private set
     private var lastSuccessfulRepoUpdateCheck = -1L
-    private var lastRepoUpdateResult: RepoUpdateError? = null
+    private var lastRepoUpdateResult = emptyList<RepoUpdateError>()
 
     private val installTasks = ArrayList<InstallTask>(7)
     var packageCachePruningJob: Deferred<Unit>? = null
@@ -103,7 +107,8 @@ object PackageStates : LifecycleEventObserver {
                 val packageName = intent.data!!.schemeSpecificPart
 
                 map[packageName]?.let {
-                    it.osPackageInfo = pkgManager.getPackageInfoOrNull(packageName)
+                    it.osPackageInfo = pkgManager.getPackageInfoOrNull(packageName,
+                        PackageManager.GET_SIGNING_CERTIFICATES.toLong())
                     it.notifyListeners()
                 }
 
@@ -126,7 +131,7 @@ object PackageStates : LifecycleEventObserver {
         appContext.registerReceiver(receiver, filter)
     }
 
-    fun updateRepo(repo: Repo) {
+    fun updateRepo(repo: MergedRepo) {
         checkMainThread()
 
         repo.groups.values.forEach {
@@ -154,7 +159,8 @@ object PackageStates : LifecycleEventObserver {
                     // during repo parsing.
                     // pkgManager.getInstalledPackages() is not cached and is much slower in
                     // almost all cases
-                    osPackageInfo = pkgManager.getPackageInfoOrNull(pkgName)
+                    osPackageInfo = pkgManager.getPackageInfoOrNull(pkgName,
+                        PackageManager.GET_SIGNING_CERTIFICATES.toLong())
                 }
             }
         }
@@ -179,7 +185,10 @@ object PackageStates : LifecycleEventObserver {
         }
     }
 
-    suspend fun requestRepoUpdate(force: Boolean = false, isManuallyRequested: Boolean = false): RepoUpdateError? {
+    suspend fun requestRepoUpdate(
+        force: Boolean = false,
+        isManuallyRequested: Boolean = false,
+    ): List<RepoUpdateError> {
         checkMainThread()
 
         repoUpdateJob?.let {
@@ -189,20 +198,31 @@ object PackageStates : LifecycleEventObserver {
         if (!force) {
             val timestampMs = SystemClock.elapsedRealtime()
             if (timestampMs - lastSuccessfulRepoUpdateCheck < 5000) {
-                return null
+                return emptyList()
             }
         }
 
         val currentRepo = repo
 
         val repoUpdateJob = CoroutineScope(Dispatchers.IO).async {
-            var result: RepoUpdateError? = null
-            val repo = try {
-                fetchRepo(currentRepo)
-            } catch (t: Throwable) {
-                Log.d(TAG, "", t)
-                result = RepoUpdateError(t, isManuallyRequested)
-                null
+            val results = repoConfigs.map { config ->
+                async {
+                    val previous = currentRepo.repos.getValue(config.id)
+                    try {
+                        RepoFetchResult(fetchRepo(previous), null)
+                    } catch (t: Throwable) {
+                        Log.d(TAG, "unable to update ${config.id}", t)
+                        RepoFetchResult(
+                            previous,
+                            RepoUpdateError(config.id, t, isManuallyRequested),
+                        )
+                    }
+                }
+            }.awaitAll()
+            val errors = results.mapNotNull { it.error }
+            val updatedRepo = MergedRepo(results.map { it.repo })
+            val changed = results.any {
+                it.repo !== currentRepo.repos.getValue(it.repo.config.id)
             }
 
             val job = this.coroutineContext[Job]
@@ -211,16 +231,16 @@ object PackageStates : LifecycleEventObserver {
                 checkMainThread()
                 check(repoUpdateJob === job)
                 repoUpdateJob = null
-                lastRepoUpdateResult = result
-                if (repo != null) {
+                lastRepoUpdateResult = errors
+                if (errors.isEmpty()) {
                     lastSuccessfulRepoUpdateCheck = SystemClock.elapsedRealtime()
-                    if (repo !== currentRepo) {
-                        updateRepo(repo)
-                    }
                 }
-                dispatchRepoUpdateResult(result)
+                if (changed) {
+                    updateRepo(updatedRepo)
+                }
+                dispatchRepoUpdateResult(errors)
             }
-            result
+            errors
         }
 
         this.repoUpdateJob = repoUpdateJob
@@ -420,7 +440,7 @@ object PackageStates : LifecycleEventObserver {
         fun onPackageStateChanged(state: PackageState) = Unit
         fun onAllPackageStatesChanged(states: Map<String, PackageState>) = Unit
         fun onNumberOfOutdatedPackagesChanged(value: Int) = Unit
-        fun onRepoUpdateResult(error: RepoUpdateError?) = Unit
+        fun onRepoUpdateResult(errors: List<RepoUpdateError>) = Unit
     }
 
     private val listeners = ArrayMap<LifecycleOwner, StateListener>()
@@ -451,7 +471,7 @@ object PackageStates : LifecycleEventObserver {
         }
     }
 
-    fun dispatchRepoUpdateResult(result: RepoUpdateError?) {
+    fun dispatchRepoUpdateResult(result: List<RepoUpdateError>) {
         dispatchToStartedListeners {
             it.onRepoUpdateResult(result)
         }
@@ -505,4 +525,6 @@ object PackageStates : LifecycleEventObserver {
             it.cachedDownloadSize = null
         }
     }
+
+    private class RepoFetchResult(val repo: Repo, val error: RepoUpdateError?)
 }

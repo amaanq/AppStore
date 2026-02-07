@@ -12,7 +12,12 @@ import app.grapheneos.apps.util.appendRes
 // Access only from the main thread
 class PackageState(val pkgName: String, val id: Long) {
     lateinit var rPackage: RPackage; private set
+    private var cachedSignerMatch: Boolean? = null
     var osPackageInfo: PackageInfo? = null
+        set(value) {
+            field = value
+            cachedSignerMatch = null
+        }
     var releaseChannelOverride: ReleaseChannel? = null
     var pkgSpecificLocales: LocaleList? = null
 
@@ -24,6 +29,7 @@ class PackageState(val pkgName: String, val id: Long) {
     fun setRPackage(v: RPackage) {
         rPackage = v
         cachedDownloadSize = null
+        cachedSignerMatch = null
     }
 
     fun updateRPackage() {
@@ -43,6 +49,7 @@ class PackageState(val pkgName: String, val id: Long) {
         SHARED_LIBRARY,
         DISABLED,
         INSTALLING,
+        SIGNER_MISMATCH,
         OUT_OF_DATE,
         UP_TO_DATE,
         ;
@@ -74,6 +81,9 @@ class PackageState(val pkgName: String, val id: Long) {
                 return ctx.getString(R.string.pkg_status_shared_library, getDownloadSizeUiString())
             Status.OUT_OF_DATE ->
                 return ctx.getString(R.string.pkg_status_update_available, getDownloadSizeUiString())
+            Status.SIGNER_MISMATCH ->
+                return ctx.getString(R.string.pkg_status_signer_mismatch,
+                    ctx.getString(rPackage.source.uiName))
             Status.DISABLED ->
                 return ctx.getString(R.string.pkg_status_disabled)
             Status.UP_TO_DATE ->
@@ -136,7 +146,16 @@ class PackageState(val pkgName: String, val id: Long) {
         val pi = osPackageInfo
         return pi != null && (canUpdateDisabledPackages || pi.applicationInfo?.enabled == true)
                 && pi.longVersionCode < rPackage.versionCode
+                && hasCompatibleSigner()
                 && !rPackage.common.optOutOfBulkUpdates
+    }
+
+    fun hasCompatibleSigner(): Boolean {
+        val pi = osPackageInfo ?: return true
+        cachedSignerMatch?.let { return it }
+        return pi.hasCompatibleSigner(rPackage.common.validCertDigests).also {
+            cachedSignerMatch = it
+        }
     }
 
     fun status(): Status {
@@ -144,13 +163,20 @@ class PackageState(val pkgName: String, val id: Long) {
             return Status.INSTALLING
         }
 
-        if (rPackage.common.isSharedLibrary) {
-            return Status.SHARED_LIBRARY
-        }
-
         val pi = osPackageInfo
         if (pi == null) {
+            if (rPackage.common.isSharedLibrary) {
+                return Status.SHARED_LIBRARY
+            }
             return Status.NOT_INSTALLED
+        }
+
+        if (!hasCompatibleSigner()) {
+            return Status.SIGNER_MISMATCH
+        }
+
+        if (rPackage.common.isSharedLibrary) {
+            return Status.SHARED_LIBRARY
         }
 
         val ai = pi.applicationInfo

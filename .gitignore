@@ -17,3 +17,4 @@ keystore.properties
 *.keystore
 local.properties
 /releases
+kls_database.db

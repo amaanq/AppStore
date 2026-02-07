@@ -48,19 +48,21 @@ class UpdateCheckJob : JobService() {
             // As a workaround, delay the network request for a bit.
             delay(10.seconds)
 
-            val repoUpdateError = PackageStates.requestRepoUpdate()
-            if (repoUpdateError != null) {
-                showUpdateCheckFailedNotification(repoUpdateError)
-            } else {
-                val outdatedPackageGroups = collectOutdatedPackageGroups()
-
-                if (outdatedPackageGroups.isEmpty()) {
+            val repoUpdateErrors = PackageStates.requestRepoUpdate()
+            val failedRepoIds = repoUpdateErrors.mapTo(HashSet()) { it.repoId }
+            val outdatedPackageGroups = collectOutdatedPackageGroups().filter { group ->
+                group.none { it.common.repo.config.id in failedRepoIds }
+            }
+            if (outdatedPackageGroups.isEmpty()) {
+                if (repoUpdateErrors.isEmpty()) {
                     showAllUpToDateNotification()
                 } else {
-                    showUpdatesAvailableNotification(outdatedPackageGroups)
-
-                    AutoUpdatePrefs.maybeScheduleAutoUpdateJob()
+                    showUpdateCheckFailedNotification(repoUpdateErrors.first())
                 }
+            } else {
+                showUpdatesAvailableNotification(outdatedPackageGroups)
+
+                AutoUpdatePrefs.maybeScheduleAutoUpdateJob()
             }
 
             jobFinished(jobParams, false)

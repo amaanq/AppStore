@@ -17,7 +17,6 @@ import androidx.core.content.getSystemService
 import androidx.core.util.getOrElse
 import androidx.core.util.keyIterator
 import androidx.core.util.size
-import app.grapheneos.apps.BuildConfig
 import app.grapheneos.apps.PackageStates
 import app.grapheneos.apps.R
 import app.grapheneos.apps.util.asStringList
@@ -35,9 +34,12 @@ import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.Locale
 
-const val REPO_BASE_URL = BuildConfig.REPO_BASE_URL
-
-class Repo(json: JSONObject, val eTag: String, val isDummy: Boolean = false) {
+class Repo(
+    val config: RepoConfig,
+    json: JSONObject,
+    val eTag: String,
+    val isDummy: Boolean = false,
+) {
     val timestamp = json.getLong("time")
 
     val groups = mutableMapOf<String, RPackageGroup>()
@@ -126,6 +128,57 @@ class Repo(json: JSONObject, val eTag: String, val isDummy: Boolean = false) {
     }
 }
 
+class MergedRepo(repos: List<Repo>) {
+    private val orderedRepos = repos.toList()
+    val repos = orderedRepos.associateByTo(LinkedHashMap()) { it.config.id }
+
+    init {
+        require(orderedRepos.isNotEmpty())
+        require(this.repos.size == orderedRepos.size)
+    }
+
+    val packages: HashMap<String, RPackageContainer> = LinkedHashMap<String, RPackageContainer>().apply {
+        for (repo in orderedRepos) {
+            for ((packageName, container) in repo.packages) {
+                val shadowed = put(packageName, container)
+                if (shadowed != null) {
+                    Log.d("MergedRepo", "${repo.config.id} shadows ${shadowed.repo.config.id} package $packageName")
+                }
+            }
+        }
+    }
+
+    val groups: Map<String, RPackageGroup> = run {
+        for (repo in orderedRepos) {
+            for (container in repo.packages.values) {
+                container.group = null
+            }
+        }
+
+        val result = LinkedHashMap<String, RPackageGroup>()
+        for (container in packages.values) {
+            val groupName = container.groupName ?: continue
+            val key = "${container.repo.config.id}/$groupName"
+            val group = result.getOrPut(key) { RPackageGroup(groupName) }
+            group.packages.add(container)
+            container.group = group
+        }
+        result
+    }
+
+    val isDummy = orderedRepos.all { it.isDummy }
+
+    fun translateManifestPackageName(name: String): String {
+        for (repo in orderedRepos.asReversed()) {
+            val translated = repo.translateManifestPackageName(name)
+            if (translated != name) {
+                return translated
+            }
+        }
+        return name
+    }
+}
+
 // ReleaseChannel enum entries are expected to be ordered from least stable to most stable by the
 // package variant selection code.
 enum class ReleaseChannel(@StringRes val uiName: Int) {
@@ -140,6 +193,7 @@ fun findRPackage(variants: List<RPackage>, channel: ReleaseChannel): RPackage {
 }
 
 enum class PackageSource(@StringRes val uiName: Int) {
+    BenzeneOS(R.string.pkg_source_benzeneos),
     GrapheneOS(R.string.pkg_source_grapheneos),
     GrapheneOS_build(R.string.pkg_source_grapheneos_build),
     Mirror(R.string.pkg_source_mirror),
@@ -192,7 +246,7 @@ class RPackageContainer(val repo: Repo, val packageName: String,
     val iconUrl: String? = run {
         val iconType = json.opt("iconType") as String?
         if (iconType != null) {
-            "$REPO_BASE_URL/packages/$manifestPackageName/icon.$iconType"
+            "${repo.config.baseUrl}/packages/$manifestPackageName/icon.$iconType"
         } else {
             null
         }
@@ -201,14 +255,16 @@ class RPackageContainer(val repo: Repo, val packageName: String,
     // Used for setting release channel for packages that are closely linked together.
     // This allows to significantly simplify the dependency resolution process (otherwise release
     // channel could be changed for each of them independently)
-    val group: RPackageGroup? = run {
-        val groupName = json.opt("group") as String? ?: return@run null
+    val groupName = json.opt("group") as String?
+    var group: RPackageGroup? = run {
+        val groupName = groupName ?: return@run null
         val group = repo.groups.getOrPut(groupName) {
             RPackageGroup(groupName)
         }
         group.packages.add(this)
         group
     }
+        internal set
 
     val dependencies: Array<Dependency>? = parseDependencies(json, repo)
 
@@ -486,7 +542,7 @@ class Apk(
         }
     }
 
-    fun downloadUrl() = "$REPO_BASE_URL/packages/${pkg.manifestPackageName}/${pkg.versionCode}/$name.gz"
+    fun downloadUrl() = "${pkg.common.repo.config.baseUrl}/packages/${pkg.manifestPackageName}/${pkg.versionCode}/$name.gz"
 
     enum class Type {
         UNCONDITIONAL,

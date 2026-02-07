@@ -42,30 +42,32 @@ class AutoUpdateJob : JobService() {
         val installParams = InstallParams(network, isUpdate = true, isUserInitiated = false)
 
         CoroutineScope(Dispatchers.Main).launch {
-            val repoUpdateError = PackageStates.requestRepoUpdate()
+            val repoUpdateErrors = PackageStates.requestRepoUpdate()
+            val failedRepoIds = repoUpdateErrors.mapTo(HashSet()) { it.repoId }
+            val outdatedPackageGroups = collectOutdatedPackageGroups().filter { group ->
+                group.none { it.common.repo.config.id in failedRepoIds }
+            }
 
-            if (repoUpdateError != null) {
-                showUpdateCheckFailedNotification(repoUpdateError)
-            } else {
-                val outdatedPackageGroups = collectOutdatedPackageGroups()
-
-                if (outdatedPackageGroups.isEmpty()) {
+            if (outdatedPackageGroups.isEmpty()) {
+                if (repoUpdateErrors.isEmpty()) {
                     showAllUpToDateNotification()
                 } else {
-                    Notifications.cancel(Notifications.ID_AUTO_UPDATE_JOB_STATUS)
-
-                    val jobs = startPackageUpdate(installParams, outdatedPackageGroups)
-                    check(jobs.isNotEmpty())
-
-                    activeJobs = jobs
-                    // Wait for packages to be committed, but don't wait for installation to complete.
-                    // OS will continue installing the committed packages even if app process dies,
-                    // and will spawn it automatically when session completes (by sending a broadcast
-                    // to PkgInstallerStatusReceiver)
-                    jobs.joinAll()
-
-                    activeJobs = null
+                    showUpdateCheckFailedNotification(repoUpdateErrors.first())
                 }
+            } else {
+                Notifications.cancel(Notifications.ID_AUTO_UPDATE_JOB_STATUS)
+
+                val jobs = startPackageUpdate(installParams, outdatedPackageGroups)
+                check(jobs.isNotEmpty())
+
+                activeJobs = jobs
+                // Wait for packages to be committed, but don't wait for installation to complete.
+                // OS will continue installing the committed packages even if app process dies,
+                // and will spawn it automatically when session completes (by sending a broadcast
+                // to PkgInstallerStatusReceiver)
+                jobs.joinAll()
+
+                activeJobs = null
             }
 
             jobFinished(jobParams, false)
